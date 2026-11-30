@@ -24,11 +24,11 @@
   "license": "MIT",
   "devDependencies": {
     "@iconify/vue": "5.0.5",
-    "bowser": "2.15.0",
+    "bowser": "2.15.1",
     "element-plus": "2.14.8",
     "sass-embedded": "1.108.2",
     "vitepress": "2.0.0-alpha.21",
-    "vue": "3.5.45"
+    "vue": "3.5.46"
   },
   "pnpm": {
     "overrides": {
