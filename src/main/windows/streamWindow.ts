@@ -1,19 +1,9 @@
 import { app, BrowserWindow } from "electron";
+import type { Size } from "../../shared/selection";
 import { isDevelopment, pageRoot, preload } from "../static";
 
-type Rect = Electron.Rectangle;
-type Size = Pick<Electron.Size, "width" | "height">;
-
-/**
- * Create the stream window sized in DIP while sending physical metrics
- * to the renderer for accurate cropping on HiDPI displays.
- */
-export const createWindow = (data: {
-  displayId: number;
-  boundsDip: Rect;
-  displaySizeDip: Size;
-  displaySizePhysical: Size;
-}): BrowserWindow => {
+/** Create the shareable preview at the selected size in DIP. */
+export const createWindow = (size: Size): BrowserWindow => {
   const win = new BrowserWindow({
     title: "Crop & Stream",
     webPreferences: {
@@ -27,12 +17,11 @@ export const createWindow = (data: {
     focusable: true,
   });
 
-  win.setContentSize(data.boundsDip.width, data.boundsDip.height);
+  win.setContentSize(size.width, size.height);
   win.center();
 
   if (isDevelopment) {
     win.loadURL(pageRoot + "#/stream");
-    win.webContents.openDevTools();
   } else {
     win.loadFile(pageRoot, { hash: "/stream" });
   }
@@ -42,20 +31,7 @@ export const createWindow = (data: {
     if (app.dock) {
       app.dock.show();
     }
-    win.webContents.send("cropper:capture", data);
     win.focus();
-  });
-
-  win.on("focus", () => {
-    win.webContents.send("focus");
-  });
-
-  win.on("blur", () => {
-    win.webContents.send("blur");
-  });
-
-  win.on("closed", () => {
-    app.quit();
   });
 
   return win;

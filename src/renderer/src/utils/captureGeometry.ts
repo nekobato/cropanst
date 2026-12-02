@@ -2,23 +2,9 @@
  * @file Pure geometry utilities for mapping display DIP selections to capture frames.
  */
 
-/**
- * A rectangular region in a two-dimensional coordinate space.
- */
-export type Rect = {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-};
+import type { Rect, Size } from "../../../shared/selection";
 
-/**
- * A two-dimensional size.
- */
-export type Size = {
-  width: number;
-  height: number;
-};
+export type { Rect, Size };
 
 /**
  * Clamp a number to an inclusive range.
