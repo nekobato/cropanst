@@ -17,6 +17,7 @@ export const createWindow = (display: Electron.Display) => {
     transparent: true,
     roundedCorners: false,
     hasShadow: false,
+    skipTaskbar: true,
     show: false,
     webPreferences: {
       preload,
@@ -32,15 +33,9 @@ export const createWindow = (display: Electron.Display) => {
 
   if (isDevelopment) {
     win.loadURL(pageRoot + `#/cropper/${display.id}`);
-    win.webContents.openDevTools();
   } else {
     win.loadFile(pageRoot, { hash: `/cropper/${display.id}` });
   }
-
-  win.webContents.on("did-finish-load", () => {
-    win.show();
-    win.focus();
-  });
 
   return win;
 };
