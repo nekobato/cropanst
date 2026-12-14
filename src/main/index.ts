@@ -1,21 +1,32 @@
 import {
-  BrowserWindow,
   Menu,
+  Tray,
   app,
+  desktopCapturer,
+  dialog,
   ipcMain,
   screen,
   session,
-  desktopCapturer,
+  type BrowserWindow,
+  type WebContents,
 } from "electron";
 import log from "electron-log";
+import { join } from "node:path";
+import {
+  getDisplayLayout,
+  getRestorableSelection,
+  type CaptureWindowData,
+  type SavedSelection,
+  type Selection,
+} from "../shared/selection";
 import { checkUpdate } from "./autoupdater";
+import { createCropper } from "./cropper";
 import { getDisplaySizePhysical } from "./displayMetrics";
-import { createWindow as createStreamWindow } from "./windows/streamWindow";
-import { createWindow as createCropperWindow } from "./windows/cropperWindow";
+import { readSavedSelection, writeSavedSelection } from "./savedSelection";
+import { isDevelopment, rendererRoot, serverUrl } from "./static";
 import { createWindow as createFrameWindow } from "./windows/frameWindow";
-import { isDevelopment } from "./static";
+import { createWindow as createStreamWindow } from "./windows/streamWindow";
 
-// Set application name for Windows 10+ notifications
 if (process.platform === "win32") app.setAppUserModelId(app.getName());
 
 if (!app.requestSingleInstanceLock()) {
@@ -23,231 +34,194 @@ if (!app.requestSingleInstanceLock()) {
   process.exit(0);
 }
 
-// https://www.electronjs.org/ja/docs/latest/tutorial/performance#8-%E3%83%87%E3%83%95%E3%82%A9%E3%83%AB%E3%83%88%E3%81%AE%E3%83%A1%E3%83%8B%E3%83%A5%E3%83%BC%E3%81%8C%E4%B8%8D%E8%A6%81%E3%81%AA%E3%82%89-menusetapplicationmenunull-%E3%82%92%E5%91%BC%E3%81%B3%E5%87%BA%E3%81%99
 Menu.setApplicationMenu(null);
 
-let cropperWindows = new Map<number, BrowserWindow>();
-let isCropperActive = false;
-let frameWindow: BrowserWindow | null;
-let streamWindow: BrowserWindow | null;
-
-function initMenu() {
-  const template: Electron.MenuItemConstructorOptions[] = [
-    {
-      label: "Application",
-      role: "appMenu",
-    },
-  ];
-
-  const menu = Menu.buildFromTemplate(template);
-  Menu.setApplicationMenu(menu);
-}
-
-function initEvents() {
-  ipcMain.on("renderer-event", (_, event: string, payload: any) => {
-    switch (event) {
-      case "exit":
-        app.quit();
-        break;
-      case "cropper:capture":
-        const {
-          displayId,
-          bounds,
-        }: {
-          displayId: number;
-          bounds: { x: number; y: number; width: number; height: number };
-        } = payload;
-
-        const targetDisplay = screen
-          .getAllDisplays()
-          .find((display) => display.id === Number(displayId));
-
-        setDisplayMediaRequestHandler(displayId);
-        removeCropperWindows();
-
-        if (targetDisplay) {
-          const boundsDipLocal = bounds;
-          const boundsDipGlobal = {
-            x: boundsDipLocal.x + targetDisplay.bounds.x,
-            y: boundsDipLocal.y + targetDisplay.bounds.y,
-            width: boundsDipLocal.width,
-            height: boundsDipLocal.height,
-          };
-          const displaySizeDip = {
-            width: targetDisplay.bounds.width,
-            height: targetDisplay.bounds.height,
-          };
-          const displaySizePhysical = getDisplaySizePhysical(targetDisplay);
-
-          frameWindow = createFrameWindow({
-            x: boundsDipGlobal.x,
-            y: boundsDipGlobal.y,
-            width: boundsDipGlobal.width,
-            height: boundsDipGlobal.height,
-          });
-          streamWindow = createStreamWindow({
-            displayId: Number(displayId),
-            boundsDip: boundsDipLocal,
-            displaySizeDip,
-            displaySizePhysical,
-          });
-        }
-        break;
-      case "error":
-        log.error(payload);
-        break;
-    }
-  });
-}
-
-/**
- * Create or update a cropper window so it matches the given display's bounds in DIP.
- */
-function upsertCropperWindow(display: Electron.Display): void {
-  const existing = cropperWindows.get(display.id);
-
-  if (existing && !existing.isDestroyed()) {
-    existing.setBounds(display.bounds);
-    return;
-  }
-
-  if (existing?.isDestroyed()) {
-    cropperWindows.delete(display.id);
-  }
-
-  const win = createCropperWindow(display);
-  cropperWindows.set(display.id, win);
-}
-
-/**
- * Dispose of a cropper window for a display id if it exists.
- */
-function disposeCropperWindow(displayId: number): void {
-  const win = cropperWindows.get(displayId);
-  if (!win) {
-    return;
-  }
-
-  cropperWindows.delete(displayId);
-
-  if (win.isDestroyed()) {
-    return;
-  }
-
-  win.removeAllListeners();
-  win.close();
-}
-
-/**
- * Synchronize cropper windows with the current displays while cropper mode is active.
- */
-function syncCropperWindows(): void {
-  if (!isCropperActive) {
-    return;
-  }
-
-  const displays = screen.getAllDisplays();
-  const displayIds = new Set(displays.map((display) => display.id));
-
-  displays.forEach((display) => {
-    upsertCropperWindow(display);
-  });
-
-  Array.from(cropperWindows.keys()).forEach((displayId) => {
-    if (!displayIds.has(displayId)) {
-      disposeCropperWindow(displayId);
-    }
-  });
-}
-
-/**
- * Start cropper windows and enable display synchronization.
- */
-function startCropperWindows(): void {
-  isCropperActive = true;
-  syncCropperWindows();
-}
-
-/**
- * Close all cropper windows and disable display synchronization.
- */
-function removeCropperWindows(): void {
-  isCropperActive = false;
-
-  cropperWindows.forEach((cropperWindow) => {
-    if (cropperWindow.isDestroyed()) {
-      return;
-    }
-    cropperWindow.removeAllListeners();
-    cropperWindow.close();
-  });
-
-  cropperWindows.clear();
-}
-
-/**
- * Keep cropper windows in sync with display lifecycle and metrics changes.
- */
-function initDisplayEvents(): void {
-  screen.on("display-added", () => {
-    syncCropperWindows();
-  });
-
-  screen.on("display-removed", () => {
-    syncCropperWindows();
-  });
-
-  screen.on("display-metrics-changed", (_, display, changedMetrics) => {
-    if (!isCropperActive) {
-      return;
-    }
-
-    const shouldResync = changedMetrics.some(
-      (metric) =>
-        metric === "bounds" ||
-        metric === "workArea" ||
-        metric === "scaleFactor" ||
-        metric === "rotation"
-    );
-
-    if (!shouldResync) {
-      return;
-    }
-
-    upsertCropperWindow(display);
-    syncCropperWindows();
-  });
-}
-
-function setDisplayMediaRequestHandler(displayId: number) {
-  session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
-    desktopCapturer.getSources({ types: ["screen"] }).then((sources) => {
-      const source = sources.find(
-        (soure) => soure.display_id === displayId.toString()
-      );
-      callback({ video: source, audio: "loopback" });
-    });
-  });
-}
-
-app.on("window-all-closed", () => {
-  app.quit();
-});
-
-app.on("before-quit", () => {
-  streamWindow?.removeAllListeners();
-  frameWindow?.close();
-  streamWindow = null;
-  frameWindow = null;
-});
-
-const initializeApplication = () => {
-  initMenu();
-  initEvents();
-  initDisplayEvents();
-  startCropperWindows();
-  checkUpdate();
+type Capture = {
+  window: BrowserWindow;
+  frame: BrowserWindow;
+  data: CaptureWindowData;
+  selection: SavedSelection;
+  ready: boolean;
 };
+
+// The tray stays available when every window has closed.
+app.on("window-all-closed", () => {});
+
+function initializeApplication() {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: "appMenu" }]));
+
+  let saved = readSavedSelection();
+  let capture: Capture | null = null;
+  let quitting = false;
+  const iconRoot = serverUrl
+    ? join(app.getAppPath(), "src/renderer/public/icons")
+    : join(rendererRoot, "icons");
+  const icon =
+    process.platform === "darwin"
+      ? "mac/cropTemplate.png"
+      : process.platform === "win32"
+        ? "win/icon.ico"
+        : "png/32x32.png";
+  const tray = new Tray(join(iconRoot, icon));
+  tray.setToolTip("Crop and Stream");
+  if (process.platform === "win32") {
+    tray.on("click", () => tray.popUpContextMenu());
+  }
+
+  const cropper = createCropper({
+    restore: (displays) => getRestorableSelection(saved, displays),
+    onCancel: () => app.dock?.hide(),
+    onConfirm: startCapture,
+  });
+
+  function openSelection() {
+    if (quitting) return;
+    if (capture) {
+      const { window } = capture;
+      if (window.isMinimized()) window.restore();
+      window.show();
+    } else {
+      cropper.open();
+    }
+  }
+
+  function updateTrayMenu() {
+    const items: Electron.MenuItemConstructorOptions[] = [
+      {
+        label: capture ? "共有用ウィンドウを表示" : "範囲選択を開く",
+        click: openSelection,
+      },
+    ];
+    if (capture)
+      items.push({ label: "共有を終了", click: () => capture?.window.close() });
+    items.push(
+      { type: "separator" },
+      { label: "終了", click: () => app.quit() }
+    );
+    tray.setContextMenu(Menu.buildFromTemplate(items));
+  }
+
+  function startCapture(
+    selection: Selection,
+    display: Electron.Display,
+    layout: string
+  ) {
+    const { bounds } = selection;
+    const data = {
+      boundsDip: bounds,
+      displaySizeDip: {
+        width: display.bounds.width,
+        height: display.bounds.height,
+      },
+      displaySizePhysical: getDisplaySizePhysical(display),
+    };
+    const frame = createFrameWindow({
+      ...bounds,
+      x: bounds.x + display.bounds.x,
+      y: bounds.y + display.bounds.y,
+    });
+    const window = createStreamWindow(bounds);
+    capture = {
+      window,
+      frame,
+      data,
+      selection: { ...selection, layout },
+      ready: false,
+    };
+    updateTrayMenu();
+
+    window.once("closed", () => {
+      capture = null;
+      if (!frame.isDestroyed()) frame.destroy();
+      if (!quitting) {
+        app.dock?.hide();
+        updateTrayMenu();
+      }
+    });
+  }
+
+  function captureFor(sender: WebContents): Capture | null {
+    return capture?.window.webContents === sender ? capture : null;
+  }
+
+  ipcMain.handle(
+    "stream:get-capture",
+    (event) => captureFor(event.sender)?.data ?? null
+  );
+  ipcMain.on("stream:close", (event) =>
+    captureFor(event.sender)?.window.close()
+  );
+  ipcMain.on("stream:ready", (event) => {
+    const active = captureFor(event.sender);
+    if (!active || active.ready) return;
+    active.ready = true;
+    if (active.selection.layout === getDisplayLayout(screen.getAllDisplays())) {
+      saved = active.selection;
+      writeSavedSelection(active.selection);
+    }
+  });
+  ipcMain.on("stream:failed", (event, message: string) => {
+    const active = captureFor(event.sender);
+    if (!active) return;
+    log.error("Failed to open the sharing window", message);
+    void dialog
+      .showMessageBox(active.window, {
+        type: "error",
+        message: "共有用ウィンドウを開けませんでした",
+        detail: "画面収録の権限と対象モニターの接続を確認してください。",
+        buttons: ["閉じる"],
+      })
+      .catch((error) => log.error(error))
+      .finally(() => {
+        if (!active.window.isDestroyed()) active.window.close();
+      });
+  });
+
+  session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+    const active = capture;
+    if (!active || request.frame !== active.window.webContents.mainFrame) {
+      callback(null);
+      return;
+    }
+
+    void desktopCapturer
+      .getSources({
+        types: ["screen"],
+        thumbnailSize: { width: 0, height: 0 },
+      })
+      .then(
+        (sources) => {
+          const layoutMatches =
+            active.selection.layout ===
+            getDisplayLayout(screen.getAllDisplays());
+          const video =
+            capture === active && layoutMatches
+              ? sources.find(
+                  (source) =>
+                    source.display_id === String(active.selection.displayId)
+                )
+              : undefined;
+          callback(video ? { video } : null);
+        },
+        (error) => {
+          log.error("Failed to enumerate capture displays", error);
+          callback(null);
+        }
+      );
+  });
+
+  app.on("second-instance", openSelection);
+  app.on("activate", () => {
+    if (app.dock?.isVisible()) openSelection();
+  });
+  app.on("before-quit", () => {
+    quitting = true;
+  });
+
+  updateTrayMenu();
+  openSelection();
+  checkUpdate();
+}
 
 void app
   .whenReady()
@@ -260,13 +234,9 @@ void app
 if (isDevelopment) {
   if (process.platform === "win32") {
     process.on("message", (data) => {
-      if (data === "graceful-exit") {
-        app.quit();
-      }
+      if (data === "graceful-exit") app.quit();
     });
   } else {
-    process.on("SIGTERM", () => {
-      app.quit();
-    });
+    process.on("SIGTERM", () => app.quit());
   }
 }

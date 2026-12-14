@@ -1,15 +1,9 @@
-export {};
+import type { CropperApi, StreamApi } from "../../shared/selection";
 
 declare global {
   interface Window {
-    // Expose some Api through preload script
-    ipc: {
-      send: (event: string, payload?: any) => void;
-      on: (
-        event: K,
-        callback: (event: K, payload: EventMap[K]) => void
-      ) => void;
-    };
+    cropper: CropperApi;
+    stream: StreamApi;
     removeLoading: () => void;
   }
 }

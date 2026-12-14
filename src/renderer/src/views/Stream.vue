@@ -3,23 +3,13 @@
  * @file Live preview for a display-local selection captured from the desktop.
  */
 
-import { onUnmounted, ref, useTemplateRef } from "vue";
+import { onMounted, onUnmounted, ref, useTemplateRef } from "vue";
 import { Icon } from "@iconify/vue";
 import { log } from "electron-log";
-import {
-  mapDipRectToFrame,
-  type Rect,
-  type Size,
-} from "@/utils/captureGeometry";
+import { mapDipRectToFrame } from "@/utils/captureGeometry";
+import type { CaptureWindowData, Rect } from "../../../shared/selection";
 
-type CaptureWindowData = {
-  displayId: number;
-  boundsDip: Rect;
-  displaySizeDip: Size;
-  displaySizePhysical: Size;
-};
-
-const isFocused = ref(false);
+const isFocused = ref(document.hasFocus());
 
 const video = useTemplateRef<HTMLVideoElement>("video");
 const canvas = useTemplateRef<HTMLCanvasElement>("canvas");
@@ -29,6 +19,7 @@ let boundsFrame: Rect | null = null;
 let animationFrameId: number | null = null;
 let captureStream: MediaStream | null = null;
 let captureRequestId = 0;
+let disposed = false;
 
 /**
  * Wait until a video element exposes its intrinsic frame dimensions.
@@ -170,6 +161,7 @@ const startCapture = async (data: CaptureWindowData): Promise<void> => {
     await videoElement.play();
     if (requestId === captureRequestId) {
       renderFrame();
+      window.stream.ready();
     }
   } catch (error) {
     if (requestId === captureRequestId) {
@@ -188,26 +180,38 @@ const disposeCapture = (): void => {
 };
 
 /**
- * Request the main process to close the app.
+ * Close the shareable preview and release the stream.
  */
 const closeWindow = (): void => {
   disposeCapture();
-  window.ipc.send("exit");
+  window.stream.close();
 };
 
-window.ipc.on("cropper:capture", (_, data: CaptureWindowData) => {
-  void startCapture(data).catch((error) => log(error));
+const updateFocus = () => {
+  isFocused.value = document.hasFocus();
+};
+
+onMounted(() => {
+  window.addEventListener("focus", updateFocus);
+  window.addEventListener("blur", updateFocus);
+  void window.stream
+    .getCapture()
+    .then((data) => {
+      if (data && !disposed) return startCapture(data);
+    })
+    .catch((error: unknown) => {
+      if (disposed) return;
+      log(error);
+      window.stream.failed(String(error));
+    });
 });
 
-window.ipc.on("focus", () => {
-  isFocused.value = true;
+onUnmounted(() => {
+  disposed = true;
+  disposeCapture();
+  window.removeEventListener("focus", updateFocus);
+  window.removeEventListener("blur", updateFocus);
 });
-
-window.ipc.on("blur", () => {
-  isFocused.value = false;
-});
-
-onUnmounted(disposeCapture);
 </script>
 <template>
   <video ref="video" class="video" autoplay playsinline></video>
